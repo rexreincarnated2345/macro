@@ -5,46 +5,17 @@ local userInputService = game:GetService("UserInputService")
 local player = players.LocalPlayer
 
 local checkpoints = {
-	{key = Enum.KeyCode.A, axis = "Z", target = 780.128, direction = 1},
-	{key = Enum.KeyCode.W, axis = "X", target = -821.6, direction = -1},
-	{key = Enum.KeyCode.D, axis = "Z", target = 663.128, direction = -1},
-	{key = Enum.KeyCode.S, axis = "X", target = -804.6, direction = 1}
+	{key = Enum.KeyCode.A, reverse = Enum.KeyCode.D, axis = "Z", target = 780.128, direction = 1},
+	{key = Enum.KeyCode.W, reverse = Enum.KeyCode.S, axis = "X", target = -821.6, direction = -1},
+	{key = Enum.KeyCode.D, reverse = Enum.KeyCode.A, axis = "Z", target = 663.128, direction = -1},
+	{key = Enum.KeyCode.S, reverse = Enum.KeyCode.W, axis = "X", target = -804.6, direction = 1}
 }
 
-local tolerance = 2
+local tolerance = 0.5
 local running = false
 local closed = false
 local movementToken = 0
-
 local heldKeys = {}
-
-local function press(key)
-	if heldKeys[key] then
-		return
-	end
-
-	heldKeys[key] = true
-	keypress(key)
-end
-
-local function release(key)
-	if not heldKeys[key] then
-		return
-	end
-
-	heldKeys[key] = nil
-	keyrelease(key)
-end
-
-local function releaseAll()
-	for key in pairs(heldKeys) do
-		pcall(function()
-			keyrelease(key)
-		end)
-
-		heldKeys[key] = nil
-	end
-end
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AutoMovementUI"
@@ -100,17 +71,8 @@ local function createButton(name, position, color)
 	return button
 end
 
-local playButton = createButton(
-	"PLAY",
-	UDim2.fromOffset(15, 45),
-	Color3.fromRGB(55, 155, 85)
-)
-
-local stopButton = createButton(
-	"STOP",
-	UDim2.fromOffset(15, 84),
-	Color3.fromRGB(180, 65, 65)
-)
+local playButton = createButton("PLAY", UDim2.fromOffset(15, 45), Color3.fromRGB(55, 155, 85))
+local stopButton = createButton("STOP", UDim2.fromOffset(15, 84), Color3.fromRGB(180, 65, 65))
 
 local status = Instance.new("TextLabel")
 status.Size = UDim2.new(1, -20, 0, 20)
@@ -122,12 +84,90 @@ status.TextSize = 11
 status.Font = Enum.Font.Gotham
 status.Parent = frame
 
+local function press(key)
+	if heldKeys[key] then
+		return
+	end
+
+	heldKeys[key] = true
+	keypress(key)
+end
+
+local function release(key)
+	if not heldKeys[key] then
+		return
+	end
+
+	heldKeys[key] = nil
+	keyrelease(key)
+end
+
+local function releaseAll()
+	for key in pairs(heldKeys) do
+		pcall(function()
+			keyrelease(key)
+		end)
+
+		heldKeys[key] = nil
+	end
+end
+
 local function stopMovement(message)
 	running = false
 	movementToken += 1
 	releaseAll()
-
 	status.Text = "Status: " .. (message or "Stopped")
+end
+
+local function moveToCheckpoint(rootPart, checkpoint, token, character, humanoid)
+	local started = os.clock()
+
+	while running and not closed and movementToken == token do
+		if not character.Parent or humanoid.Health <= 0 then
+			return false
+		end
+
+		local current = rootPart.Position[checkpoint.axis]
+		local remaining = (checkpoint.target - current) * checkpoint.direction
+
+		if math.abs(remaining) <= tolerance then
+			releaseAll()
+			return true
+		end
+
+		local key = remaining > 0 and checkpoint.key or checkpoint.reverse
+		local distance = math.abs(remaining)
+
+		local duration
+
+		if distance > 15 then
+			duration = 0.12
+		elseif distance > 5 then
+			duration = 0.045
+		elseif distance > 2 then
+			duration = 0.025
+		elseif distance > 1 then
+			duration = 0.015
+		else
+			duration = 0.01
+		end
+
+		releaseAll()
+		press(key)
+
+		task.wait(duration)
+
+		releaseAll()
+
+		task.wait(0.02)
+
+		if os.clock() - started > 120 then
+			return false
+		end
+	end
+
+	releaseAll()
+	return false
 end
 
 local function startMovement()
@@ -143,7 +183,7 @@ local function startMovement()
 	running = true
 	movementToken += 1
 
-	local currentToken = movementToken
+	local token = movementToken
 	status.Text = "Status: Resetting..."
 
 	releaseAll()
@@ -167,75 +207,53 @@ local function startMovement()
 			character = player.CharacterAdded:Wait()
 		end
 
-		if not running or closed or currentToken ~= movementToken then
+		if not running or closed or movementToken ~= token then
 			return
 		end
 
 		local humanoid = character:WaitForChild("Humanoid")
 		local rootPart = character:WaitForChild("HumanoidRootPart")
 
-		task.wait(0.5)
+		task.wait(0.75)
 
-		if not running or closed or currentToken ~= movementToken then
+		if not running or closed or movementToken ~= token then
 			return
 		end
 
 		local camera = workspace.CurrentCamera
 
 		if camera then
-			camera.CFrame =
-				CFrame.new(camera.CFrame.Position)
-				* CFrame.Angles(0, math.rad(90), 0)
+			camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.Angles(0, math.rad(90), 0)
 		end
 
-		task.wait(0.5)
+		task.wait(0.3)
 
 		for index, checkpoint in ipairs(checkpoints) do
-			if not running or closed or currentToken ~= movementToken then
+			if not running or closed or movementToken ~= token then
 				return
 			end
 
 			status.Text = "Status: Checkpoint " .. index .. "/4"
 
-			local function reachedTarget()
-				local position = rootPart.Position
-				local current = position[checkpoint.axis]
+			local reached = moveToCheckpoint(
+				rootPart,
+				checkpoint,
+				token,
+				character,
+				humanoid
+			)
 
-				if checkpoint.direction == 1 then
-					return current >= checkpoint.target - tolerance
-				else
-					return current <= checkpoint.target + tolerance
+			if not reached then
+				if running and movementToken == token then
+					stopMovement("Movement timed out")
 				end
-			end
-
-			if not reachedTarget() then
-				press(checkpoint.key)
-
-				while running and not closed and currentToken == movementToken do
-					if not character.Parent or humanoid.Health <= 0 then
-						stopMovement("Character lost")
-						return
-					end
-
-					if reachedTarget() then
-						break
-					end
-
-					task.wait(0.03)
-				end
-
-				release(checkpoint.key)
-			end
-
-			if not running or closed or currentToken ~= movementToken then
-				releaseAll()
 				return
 			end
 
 			task.wait(0.15)
 		end
 
-		if running and currentToken == movementToken then
+		if running and movementToken == token then
 			stopMovement("Route completed")
 		end
 	end)
@@ -271,9 +289,7 @@ end)
 
 userInputService.InputChanged:Connect(function(input)
 	if dragging then
-		if input == dragInput
-			or input.UserInputType == Enum.UserInputType.MouseMovement then
-
+		if input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement then
 			local delta = input.Position - dragStart
 
 			frame.Position = UDim2.new(
@@ -287,9 +303,7 @@ userInputService.InputChanged:Connect(function(input)
 end)
 
 userInputService.InputEnded:Connect(function(input)
-	if input == dragInput
-		or input.UserInputType == Enum.UserInputType.MouseButton1 then
-
+	if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
 		dragging = false
 		dragInput = nil
 	end

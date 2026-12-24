@@ -1,511 +1,411 @@
+local Players = game:GetService("Players")
+local SoundService = game:GetService("SoundService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
 
-local players = game:GetService("Players")
-local userInputService = game:GetService("UserInputService")
-local soundService = game:GetService("SoundService")
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = Workspace.CurrentCamera
 
-local player = players.LocalPlayer
-
-local checkpoints = {
-	{key = Enum.KeyCode.A, reverse = Enum.KeyCode.D, axis = "Z", target = 780.128, direction = 1},
-	{key = Enum.KeyCode.W, reverse = Enum.KeyCode.S, axis = "X", target = -821.6, direction = -1},
-	{key = Enum.KeyCode.D, reverse = Enum.KeyCode.A, axis = "Z", target = 663.128, direction = -1},
-	{key = Enum.KeyCode.S, reverse = Enum.KeyCode.W, axis = "X", target = -804.6, direction = 1}
+local RARE_TIERS = {
+	["Enigmation"] = true,
+	["Exotic"] = true,
+	["Impossible"] = true,
+	["Mystery"] = true,
+	["Mythic"] = true,
+	["Theoretically Possible"] = true,
+	["Transgangdent"] = true,
+	["Unflammable"] = true,
+	["Zenid"] = true,
 }
 
-local tolerance = 0.5
-local running = false
-local closed = false
-local resetRequested = false
-local token = 0
-local heldKeys = {}
-local connections = {}
+local MINE_RANGE = 12
+local MINE_TIMEOUT = 15
 
-local function press(key)
-	if heldKeys[key] then
-		return
-	end
-
-	heldKeys[key] = true
-	keypress(key)
-end
-
-local function release(key)
-	if not heldKeys[key] then
-		return
-	end
-
-	heldKeys[key] = nil
-	pcall(function()
-		keyrelease(key)
-	end)
-end
-
-local function releaseAll()
-	for key in pairs(heldKeys) do
-		pcall(function()
-			keyrelease(key)
-		end)
-		heldKeys[key] = nil
-	end
+-- Remove stale GUI on re-execute
+local existing = playerGui:FindFirstChild("AutoMovementUI")
+if existing then
+	existing:Destroy()
 end
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AutoMovementUI"
 screenGui.ResetOnSpawn = false
-
-local guiParent = gethui and gethui() or game:GetService("CoreGui")
-screenGui.Parent = guiParent
+screenGui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(250, 170)
-frame.Position = UDim2.new(0.5, -125, 0.5, -85)
-frame.BackgroundColor3 = Color3.fromRGB(28, 28, 35)
+frame.Size = UDim2.fromOffset(240, 165)
+frame.Position = UDim2.fromScale(0.05, 0.4)
+frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
 frame.BorderSizePixel = 0
-frame.Active = true
 frame.Parent = screenGui
 
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 10)
-corner.Parent = frame
-
-local titleBar = Instance.new("TextButton")
-titleBar.Size = UDim2.new(1, -40, 0, 40)
-titleBar.BackgroundTransparency = 1
-titleBar.Text = "Auto Movement"
-titleBar.TextColor3 = Color3.new(1, 1, 1)
-titleBar.TextSize = 17
-titleBar.Font = Enum.Font.GothamBold
-titleBar.Parent = frame
-
-local closeButton = Instance.new("TextButton")
-closeButton.Size = UDim2.fromOffset(30, 30)
-closeButton.Position = UDim2.new(1, -35, 0, 5)
-closeButton.BackgroundColor3 = Color3.fromRGB(180, 55, 55)
-closeButton.Text = "X"
-closeButton.TextColor3 = Color3.new(1, 1, 1)
-closeButton.TextSize = 16
-closeButton.Font = Enum.Font.GothamBold
-closeButton.Parent = frame
-
-local function createButton(name, position, color)
-	local button = Instance.new("TextButton")
-	button.Size = UDim2.new(1, -30, 0, 32)
-	button.Position = position
-	button.BackgroundColor3 = color
-	button.Text = name
-	button.TextColor3 = Color3.new(1, 1, 1)
-	button.TextSize = 14
-	button.Font = Enum.Font.GothamBold
-	button.Parent = frame
-
-	local buttonCorner = Instance.new("UICorner")
-	buttonCorner.CornerRadius = UDim.new(0, 6)
-	buttonCorner.Parent = button
-
-	return button
+local function makeButton(text, yOffset, color)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -20, 0, 32)
+	btn.Position = UDim2.fromOffset(10, yOffset)
+	btn.BackgroundColor3 = color
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Text = text
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 13
+	btn.Parent = frame
+	return btn
 end
 
-local playButton = createButton(
-	"PLAY",
-	UDim2.fromOffset(15, 45),
-	Color3.fromRGB(55, 155, 85)
-)
+local startButton = makeButton("Start", 10, Color3.fromRGB(46, 125, 50))
+local pauseButton = makeButton("Pause", 48, Color3.fromRGB(180, 120, 20))
+local stopButton = makeButton("Stop", 86, Color3.fromRGB(160, 45, 45))
+local closeButton = makeButton("Close", 124, Color3.fromRGB(70, 74, 84))
 
-local stopButton = createButton(
-	"STOP",
-	UDim2.fromOffset(15, 84),
-	Color3.fromRGB(180, 65, 65)
-)
+local isRunning = false
+local isPaused = false
+local isMiningRare = false
+local isMouseHeld = false
+local heldKeys = {}
+local rareQueue = {}
+local seenOres = {}
 
-local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1, -20, 0, 35)
-status.Position = UDim2.fromOffset(10, 124)
-status.BackgroundTransparency = 1
-status.Text = "Status: Idle"
-status.TextColor3 = Color3.fromRGB(180, 180, 190)
-status.TextSize = 11
-status.Font = Enum.Font.Gotham
-status.Parent = frame
-
-local function setStatus(message)
-	status.Text = "Status: " .. message
-end
-
-local function pressOne()
-	press(Enum.KeyCode.One)
-	task.wait(0.12)
-	release(Enum.KeyCode.One)
-	task.wait(0.2)
-end
-
-local function setCamera()
-	local camera = workspace.CurrentCamera
-
-	if camera then
-		camera.CameraType = Enum.CameraType.Custom
-		camera.CFrame =
-			CFrame.new(camera.CFrame.Position)
-			* CFrame.Angles(0, math.rad(90), 0)
-	end
-end
-
-local function enterFirstPerson()
-	player.CameraMode = Enum.CameraMode.LockFirstPerson
-
-	local camera = workspace.CurrentCamera
-
-	if camera then
-		camera.CameraType = Enum.CameraType.Custom
-	end
-
-	userInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-
-	if type(mousemoveabs) == "function" and camera then
-		local center = camera.ViewportSize / 2
+local function sendKey(keyCode, down)
+	if VirtualInputManager then
 		pcall(function()
-			mousemoveabs(center.X, center.Y)
+			VirtualInputManager:SendKeyEvent(down, keyCode, false, game)
 		end)
 	end
 end
 
-local function clickOnce()
-	if type(mouse1click) == "function" then
-		mouse1click()
-	elseif type(mouse1press) == "function" and type(mouse1release) == "function" then
-		mouse1press()
-		task.wait(0.1)
-		mouse1release()
-	else
-		setStatus("Mouse click unavailable")
-		return
-	end
-
-	task.wait(0.2)
+local function setKeyHold(keyCode, hold)
+	if heldKeys[keyCode] == hold then return end
+	heldKeys[keyCode] = hold
+	sendKey(keyCode, hold)
 end
 
-local function soundPlayed(sound)
-	if sound.Name == "ResetSound" or sound.Name == "CakeCoreSpecialReset" then
-		resetRequested = true
+local function releaseAllKeys()
+	for keyCode, isDown in pairs(heldKeys) do
+		if isDown then
+			heldKeys[keyCode] = false
+			sendKey(keyCode, false)
+		end
 	end
 end
 
-local function watchSound(sound)
-	if not sound:IsA("Sound") then
-		return
-	end
+local function setMouseHold(hold)
+	if hold == isMouseHeld then return end
+	isMouseHeld = hold
 
-	if sound.Name == "ResetSound" or sound.Name == "CakeCoreSpecialReset" then
-		table.insert(connections, sound.Played:Connect(function()
-			soundPlayed(sound)
-		end))
+	if type(mouse1press) == "function" and type(mouse1release) == "function" then
+		pcall(hold and mouse1press or mouse1release)
 	end
 end
 
-for _, sound in ipairs(soundService:GetDescendants()) do
-	watchSound(sound)
+local function releaseCameraAim()
+	setMouseHold(false)
+	if camera then
+		camera.CameraType = Enum.CameraType.Custom
+	end
 end
 
-table.insert(connections, soundService.DescendantAdded:Connect(watchSound))
+local function stopMovementAndInputs()
+	releaseAllKeys()
+	releaseCameraAim()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum:Move(Vector3.zero, false)
+	end
+end
 
-local function waitForCharacter(oldCharacter, currentToken)
-	if player.Character ~= oldCharacter and player.Character then
-		return player.Character
+local function restoreCameraAndInput()
+	stopMovementAndInputs()
+	player.CameraMode = Enum.CameraMode.Classic
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+end
+
+local function enterFirstPerson()
+	player.CameraMode = Enum.CameraMode.LockFirstPerson
+	UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+end
+
+local function setCameraYaw(degrees)
+	if not camera then return end
+	local pos = camera.CFrame.Position
+	camera.CFrame = CFrame.new(pos) * CFrame.Angles(0, math.rad(degrees), 0)
+end
+
+local function aimCameraAtOre(orePos)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root and orePos then
+		local flatTarget = Vector3.new(orePos.X, root.Position.Y, orePos.Z)
+		if (flatTarget - root.Position).Magnitude > 0.05 then
+			root.CFrame = CFrame.lookAt(root.Position, flatTarget)
+		end
+	end
+	if camera and orePos then
+		camera.CameraType = Enum.CameraType.Scriptable
+		camera.CFrame = CFrame.lookAt(camera.CFrame.Position, orePos)
+	end
+end
+
+local function ensureEquippedTool()
+	local char = player.Character
+	if not char then return nil end
+	local tool = char:FindFirstChildOfClass("Tool")
+	if tool then return tool end
+
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local candidate = backpack and backpack:FindFirstChildOfClass("Tool")
+	if candidate and hum then
+		hum:EquipTool(candidate)
+		return candidate
+	end
+	return nil
+end
+
+local function triggerFastLocalMine()
+	local tool = ensureEquippedTool()
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
 	end
 
-	local result
+	if _G.ToggleMining ~= nil then
+		_G.ToggleMining = true
+	end
 
-	local connection = player.CharacterAdded:Connect(function(character)
-		result = character
+	if type(mouse1press) == "function" and type(mouse1release) == "function" then
+		setMouseHold(true)
+	elseif type(mouse1click) == "function" then
+		pcall(mouse1click)
+	end
+end
+
+local function waitWhilePausedOrMining()
+	while isRunning and (isPaused or isMiningRare) do
+		releaseAllKeys()
+		task.wait(0.05)
+	end
+end
+
+local function getOreTier(inst)
+	if not inst then return nil end
+	local attrTier = inst:GetAttribute("Tier") or inst:GetAttribute("Rarity")
+	if type(attrTier) == "string" then
+		return attrTier
+	end
+	local tierValue = inst:FindFirstChild("Tier") or inst:FindFirstChild("Rarity")
+	if tierValue and tierValue:IsA("ValueBase") then
+		return tostring(tierValue.Value)
+	end
+	return nil
+end
+
+local function getOrePosition(ore)
+	if not ore or not ore.Parent then return nil end
+	if ore:IsA("BasePart") then
+		return ore.Position
+	end
+	if ore:IsA("Model") then
+		return ore:GetPivot().Position
+	end
+	return nil
+end
+
+local function enqueueIfRare(inst)
+	if seenOres[inst] then return end
+	local tier = getOreTier(inst)
+	if tier and RARE_TIERS[tier] then
+		seenOres[inst] = true
+		table.insert(rareQueue, inst)
+	end
+end
+
+Workspace.DescendantAdded:Connect(function(desc)
+	task.defer(function()
+		enqueueIfRare(desc)
 	end)
+end)
 
-	local started = os.clock()
+local function keyForWorldDirection(dirVec)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return Enum.KeyCode.W end
 
-	while running and not closed and token == currentToken and not result do
-		if os.clock() - started > 20 then
+	local localDir = root.CFrame:VectorToObjectSpace(Vector3.new(dirVec.X, 0, dirVec.Z))
+	if math.abs(localDir.Z) >= math.abs(localDir.X) then
+		return localDir.Z < 0 and Enum.KeyCode.W or Enum.KeyCode.S
+	else
+		return localDir.X > 0 and Enum.KeyCode.D or Enum.KeyCode.A
+	end
+end
+
+local function mineRareOreUntilGone(ore)
+	if not ore or not ore.Parent then return end
+	isMiningRare = true
+	releaseAllKeys()
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local startTime = os.clock()
+
+	while isRunning and ore and ore.Parent do
+		if isPaused then
+			stopMovementAndInputs()
+			task.wait(0.05)
+			continue
+		end
+
+		if os.clock() - startTime > MINE_TIMEOUT then
 			break
 		end
 
-		task.wait(0.05)
-	end
-
-	connection:Disconnect()
-
-	return result
-end
-
-local function resetCharacter(currentToken)
-	releaseAll()
-
-	local oldCharacter = player.Character
-	local humanoid = oldCharacter and oldCharacter:FindFirstChildOfClass("Humanoid")
-
-	if humanoid then
-		humanoid.Health = 0
-	else
-		player:LoadCharacter()
-	end
-
-	return waitForCharacter(oldCharacter, currentToken)
-end
-
-local function moveToCheckpoint(character, humanoid, rootPart, checkpoint, index, currentToken)
-	setStatus("Checkpoint " .. index .. "/4")
-
-	while running and not closed and token == currentToken and not resetRequested do
-		if not character.Parent or humanoid.Health <= 0 then
-			return false
-		end
-
-		local current = rootPart.Position[checkpoint.axis]
-		local remaining = (checkpoint.target - current) * checkpoint.direction
-
-		if math.abs(remaining) <= tolerance then
-			releaseAll()
-			return true
-		end
-
-		local key = remaining > 0 and checkpoint.key or checkpoint.reverse
-		local distance = math.abs(remaining)
-
-		local duration
-
-		if distance > 30 then
-			duration = 0.10
-		elseif distance > 15 then
-			duration = 0.06
-		elseif distance > 5 then
-			duration = 0.035
-		elseif distance > 2 then
-			duration = 0.02
-		elseif distance > 1 then
-			duration = 0.012
+		local orePos = getOrePosition(ore)
+		if root and orePos then
+			local delta = orePos - root.Position
+			local flatDist = Vector3.new(delta.X, 0, delta.Z).Magnitude
+			if flatDist > MINE_RANGE then
+				releaseCameraAim()
+				aimCameraAtOre(orePos)
+				local moveKey = keyForWorldDirection(delta.Unit)
+				for _, k in ipairs({ Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D }) do
+					setKeyHold(k, k == moveKey)
+				end
+			else
+				releaseAllKeys()
+				aimCameraAtOre(orePos)
+				triggerFastLocalMine()
+			end
 		else
-			duration = 0.008
+			releaseAllKeys()
+			triggerFastLocalMine()
 		end
 
-		releaseAll()
-		press(key)
-
-		task.wait(duration)
-
-		releaseAll()
-		task.wait(0.025)
+		RunService.Heartbeat:Wait()
 	end
 
-	releaseAll()
-	return false
+	stopMovementAndInputs()
+	isMiningRare = false
 end
 
-local function runRoute(character, currentToken)
-	local humanoid = character:WaitForChild("Humanoid")
-	local rootPart = character:WaitForChild("HumanoidRootPart")
-
-	task.wait(0.75)
-
-	if not running or closed or token ~= currentToken or resetRequested then
-		return false
+local function axisToKey(axis, dir)
+	if axis == "Z" then
+		return dir < 0 and Enum.KeyCode.W or Enum.KeyCode.S
+	else
+		return dir > 0 and Enum.KeyCode.D or Enum.KeyCode.A
 	end
+end
 
-	setCamera()
-	task.wait(0.3)
+local function pulseAxis(axis, dir, duration)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
 
-	for index, checkpoint in ipairs(checkpoints) do
-		if resetRequested or not running or token ~= currentToken then
-			return false
+	local key = axisToKey(axis, dir)
+	local elapsed = 0
+
+	while isRunning and elapsed < duration do
+		if isMiningRare or isPaused then
+			releaseAllKeys()
+			waitWhilePausedOrMining()
+			continue
 		end
 
-		local reached = moveToCheckpoint(
-			character,
-			humanoid,
-			rootPart,
-			checkpoint,
-			index,
-			currentToken
-		)
-
-		if not reached then
-			return false
-		end
-
-		task.wait(0.15)
+		setKeyHold(key, true)
+		local step = math.min(0.05, duration - elapsed)
+		task.wait(step)
+		elapsed += step
 	end
 
-	return true
+	setKeyHold(key, false)
 end
 
-local function stopEverything(message)
-	running = false
-	token += 1
-	releaseAll()
+local function drainRareQueue()
+	while isRunning and #rareQueue > 0 do
+		while isRunning and isPaused do
+			releaseAllKeys()
+			task.wait(0.05)
+		end
+		if not isRunning then break end
 
-	setStatus(message or "Stopped")
+		local ore = table.remove(rareQueue, 1)
+		if ore and ore.Parent then
+			setCameraYaw(90)
+			mineRareOreUntilGone(ore)
+		end
+	end
 end
 
-local function startAutomation()
-	if running or closed then
+local function runMovementLoop()
+	local checkpoints = {
+		{ axis = "Z", dir = -1, duration = 1.0 },
+		{ axis = "X", dir = 1, duration = 1.0 },
+	}
+
+	while isRunning do
+		drainRareQueue()
+		waitWhilePausedOrMining()
+
+		for _, cp in ipairs(checkpoints) do
+			if not isRunning then break end
+			drainRareQueue()
+			waitWhilePausedOrMining()
+			pulseAxis(cp.axis, cp.dir, cp.duration)
+		end
+		task.wait(0.1)
+	end
+
+	releaseAllKeys()
+end
+
+startButton.MouseButton1Click:Connect(function()
+	if isRunning then
+		isPaused = false
+		pauseButton.Text = "Pause"
 		return
 	end
+	isRunning = true
+	isPaused = false
+	isMiningRare = false
+	pauseButton.Text = "Pause"
+	enterFirstPerson()
+	task.spawn(runMovementLoop)
+end)
 
-	if type(keypress) ~= "function" or type(keyrelease) ~= "function" then
-		setStatus("Keyboard functions unavailable")
-		return
+pauseButton.MouseButton1Click:Connect(function()
+	if not isRunning then return end
+	isPaused = not isPaused
+	pauseButton.Text = isPaused and "Resume" or "Pause"
+	if isPaused then
+		stopMovementAndInputs()
 	end
-
-	running = true
-	resetRequested = false
-	token += 1
-
-	local currentToken = token
-
-	task.spawn(function()
-		local character
-
-		setStatus("Resetting")
-
-		character = resetCharacter(currentToken)
-
-		if not character or not running or token ~= currentToken then
-			return
-		end
-
-		while running and not closed and token == currentToken do
-			resetRequested = false
-
-			local completed = runRoute(character, currentToken)
-
-			if not running or closed or token ~= currentToken then
-				break
-			end
-
-			if resetRequested then
-				releaseAll()
-				setStatus("Reset detected")
-
-				pressOne()
-				releaseAll()
-
-				character = resetCharacter(currentToken)
-
-				if not character then
-					break
-				end
-
-				continue
-			end
-
-			if not completed then
-				stopEverything("Route interrupted")
-				break
-			end
-
-			setStatus("Equipping item")
-			pressOne()
-
-			if not running or token ~= currentToken then
-				break
-			end
-
-			enterFirstPerson()
-			task.wait(0.3)
-
-			clickOnce()
-
-			if not running or token ~= currentToken then
-				break
-			end
-
-			setStatus("Holding W")
-
-			press(Enum.KeyCode.W)
-
-			while running and not closed and token == currentToken and not resetRequested do
-				task.wait(0.05)
-			end
-
-			release(Enum.KeyCode.W)
-
-			if not running or closed or token ~= currentToken then
-				break
-			end
-
-			if resetRequested then
-				setStatus("Reset detected")
-
-				pressOne()
-				releaseAll()
-
-				character = resetCharacter(currentToken)
-
-				if not character then
-					break
-				end
-			end
-		end
-
-		releaseAll()
-	end)
-end
-
-playButton.MouseButton1Click:Connect(startAutomation)
+end)
 
 stopButton.MouseButton1Click:Connect(function()
-	stopEverything()
+	isRunning = false
+	isPaused = false
+	isMiningRare = false
+	pauseButton.Text = "Pause"
+	restoreCameraAndInput()
 end)
 
 closeButton.MouseButton1Click:Connect(function()
-	closed = true
-	stopEverything("Closed")
-
-	for _, connection in ipairs(connections) do
-		connection:Disconnect()
-	end
-
-	userInputService.MouseBehavior = Enum.MouseBehavior.Default
-	player.CameraMode = Enum.CameraMode.Classic
-
+	isRunning = false
+	isPaused = false
+	isMiningRare = false
+	restoreCameraAndInput()
 	screenGui:Destroy()
 end)
 
-local dragging = false
-local dragStart
-local startPosition
-local dragInput
-
-titleBar.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1
-		or input.UserInputType == Enum.UserInputType.Touch then
-
-		dragging = true
-		dragStart = input.Position
-		startPosition = frame.Position
-		dragInput = input
-	end
-end)
-
-titleBar.InputChanged:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseMovement
-		or input.UserInputType == Enum.UserInputType.Touch then
-		dragInput = input
-	end
-end)
-
-userInputService.InputChanged:Connect(function(input)
-	if dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement) then
-		local delta = input.Position - dragStart
-
-		frame.Position = UDim2.new(
-			startPosition.X.Scale,
-			startPosition.X.Offset + delta.X,
-			startPosition.Y.Scale,
-			startPosition.Y.Offset + delta.Y
-		)
-	end
-end)
-
-userInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1
-		or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = false
-		dragInput = nil
+SoundService.DescendantAdded:Connect(function(sound)
+	if sound:IsA("Sound") and (sound.Name == "ResetSound" or sound.Name == "CakeCoreSpecialReset") then
+		isRunning = false
+		isPaused = false
+		isMiningRare = false
+		pauseButton.Text = "Pause"
+		restoreCameraAndInput()
 	end
 end)

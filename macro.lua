@@ -5,20 +5,51 @@ local userInputService = game:GetService("UserInputService")
 local player = players.LocalPlayer
 
 local checkpoints = {
-	Vector2.new(-631.6, 780.128),
-	Vector2.new(-821.6, 780.128),
-	Vector2.new(-821.6, 663.128),
-	Vector2.new(-804.6, 663.128)
+	{key = Enum.KeyCode.A, axis = "Z", target = 780.128, direction = 1},
+	{key = Enum.KeyCode.W, axis = "X", target = -821.6, direction = -1},
+	{key = Enum.KeyCode.D, axis = "Z", target = 663.128, direction = -1},
+	{key = Enum.KeyCode.S, axis = "X", target = -804.6, direction = 1}
 }
 
+local tolerance = 2
 local running = false
 local closed = false
 local movementToken = 0
 
+local heldKeys = {}
+
+local function press(key)
+	if heldKeys[key] then
+		return
+	end
+
+	heldKeys[key] = true
+	keypress(key)
+end
+
+local function release(key)
+	if not heldKeys[key] then
+		return
+	end
+
+	heldKeys[key] = nil
+	keyrelease(key)
+end
+
+local function releaseAll()
+	for key in pairs(heldKeys) do
+		pcall(function()
+			keyrelease(key)
+		end)
+
+		heldKeys[key] = nil
+	end
+end
+
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AutoMovementUI"
 screenGui.ResetOnSpawn = false
-screenGui.Parent = player:WaitForChild("PlayerGui")
+screenGui.Parent = gethui()
 
 local frame = Instance.new("Frame")
 frame.Size = UDim2.fromOffset(250, 155)
@@ -39,7 +70,6 @@ titleBar.Text = "Auto Movement"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.TextSize = 17
 titleBar.Font = Enum.Font.GothamBold
-titleBar.TextXAlignment = Enum.TextXAlignment.Left
 titleBar.Parent = frame
 
 local closeButton = Instance.new("TextButton")
@@ -70,8 +100,17 @@ local function createButton(name, position, color)
 	return button
 end
 
-local playButton = createButton("PLAY", UDim2.fromOffset(15, 45), Color3.fromRGB(55, 155, 85))
-local stopButton = createButton("STOP", UDim2.fromOffset(15, 84), Color3.fromRGB(180, 65, 65))
+local playButton = createButton(
+	"PLAY",
+	UDim2.fromOffset(15, 45),
+	Color3.fromRGB(55, 155, 85)
+)
+
+local stopButton = createButton(
+	"STOP",
+	UDim2.fromOffset(15, 84),
+	Color3.fromRGB(180, 65, 65)
+)
 
 local status = Instance.new("TextLabel")
 status.Size = UDim2.new(1, -20, 0, 20)
@@ -86,13 +125,7 @@ status.Parent = frame
 local function stopMovement(message)
 	running = false
 	movementToken += 1
-
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-
-	if humanoid then
-		humanoid:MoveTo(character:GetPivot().Position)
-	end
+	releaseAll()
 
 	status.Text = "Status: " .. (message or "Stopped")
 end
@@ -102,11 +135,18 @@ local function startMovement()
 		return
 	end
 
+	if type(keypress) ~= "function" or type(keyrelease) ~= "function" then
+		status.Text = "Status: Input unavailable"
+		return
+	end
+
 	running = true
 	movementToken += 1
 
 	local currentToken = movementToken
 	status.Text = "Status: Resetting..."
+
+	releaseAll()
 
 	local oldCharacter = player.Character
 
@@ -134,6 +174,22 @@ local function startMovement()
 		local humanoid = character:WaitForChild("Humanoid")
 		local rootPart = character:WaitForChild("HumanoidRootPart")
 
+		task.wait(0.5)
+
+		if not running or closed or currentToken ~= movementToken then
+			return
+		end
+
+		local camera = workspace.CurrentCamera
+
+		if camera then
+			camera.CFrame =
+				CFrame.new(camera.CFrame.Position)
+				* CFrame.Angles(0, math.rad(90), 0)
+		end
+
+		task.wait(0.5)
+
 		for index, checkpoint in ipairs(checkpoints) do
 			if not running or closed or currentToken ~= movementToken then
 				return
@@ -141,56 +197,47 @@ local function startMovement()
 
 			status.Text = "Status: Checkpoint " .. index .. "/4"
 
-			local target = Vector3.new(
-				checkpoint.X,
-				rootPart.Position.Y,
-				checkpoint.Y
-			)
+			local function reachedTarget()
+				local position = rootPart.Position
+				local current = position[checkpoint.axis]
 
-			humanoid:MoveTo(target)
-
-			local reached = false
-			local finishedConnection
-
-			finishedConnection = humanoid.MoveToFinished:Connect(function(success)
-				reached = true
-			end)
-
-			local startTime = os.clock()
-
-			while running and not closed and currentToken == movementToken do
-				local difference = Vector3.new(
-					target.X - rootPart.Position.X,
-					0,
-					target.Z - rootPart.Position.Z
-				)
-
-				if difference.Magnitude <= 2 then
-					break
+				if checkpoint.direction == 1 then
+					return current >= checkpoint.target - tolerance
+				else
+					return current <= checkpoint.target + tolerance
 				end
-
-				if reached then
-					break
-				end
-
-				if os.clock() - startTime > 8 then
-					humanoid:MoveTo(target)
-					startTime = os.clock()
-				end
-
-				task.wait(0.1)
 			end
 
-			if finishedConnection then
-				finishedConnection:Disconnect()
+			if not reachedTarget() then
+				press(checkpoint.key)
+
+				while running and not closed and currentToken == movementToken do
+					if not character.Parent or humanoid.Health <= 0 then
+						stopMovement("Character lost")
+						return
+					end
+
+					if reachedTarget() then
+						break
+					end
+
+					task.wait(0.03)
+				end
+
+				release(checkpoint.key)
 			end
 
 			if not running or closed or currentToken ~= movementToken then
+				releaseAll()
 				return
 			end
+
+			task.wait(0.15)
 		end
 
-		stopMovement("Route completed")
+		if running and currentToken == movementToken then
+			stopMovement("Route completed")
+		end
 	end)
 end
 
@@ -204,7 +251,6 @@ closeButton.MouseButton1Click:Connect(function()
 	closed = true
 	stopMovement()
 	screenGui:Destroy()
-	script:Destroy()
 end)
 
 local dragging = false
@@ -219,32 +265,32 @@ titleBar.InputBegan:Connect(function(input)
 		dragging = true
 		dragStart = input.Position
 		startPosition = frame.Position
-	end
-end)
-
-titleBar.InputChanged:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseMovement
-		or input.UserInputType == Enum.UserInputType.Touch then
 		dragInput = input
 	end
 end)
 
 userInputService.InputChanged:Connect(function(input)
-	if dragging and input == dragInput then
-		local delta = input.Position - dragStart
+	if dragging then
+		if input == dragInput
+			or input.UserInputType == Enum.UserInputType.MouseMovement then
 
-		frame.Position = UDim2.new(
-			startPosition.X.Scale,
-			startPosition.X.Offset + delta.X,
-			startPosition.Y.Scale,
-			startPosition.Y.Offset + delta.Y
-		)
+			local delta = input.Position - dragStart
+
+			frame.Position = UDim2.new(
+				startPosition.X.Scale,
+				startPosition.X.Offset + delta.X,
+				startPosition.Y.Scale,
+				startPosition.Y.Offset + delta.Y
+			)
+		end
 	end
 end)
 
 userInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1
-		or input.UserInputType == Enum.UserInputType.Touch then
+	if input == dragInput
+		or input.UserInputType == Enum.UserInputType.MouseButton1 then
+
 		dragging = false
+		dragInput = nil
 	end
 end)

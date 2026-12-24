@@ -1,14 +1,16 @@
 
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local players = game:GetService("Players")
+local runService = game:GetService("RunService")
+local userInputService = game:GetService("UserInputService")
 
-local player = Players.LocalPlayer
+local player = players.LocalPlayer
+local camera = workspace.CurrentCamera
+
 local targetPosition = Vector3.new(-805, 5322.75, 663)
 
 local running = false
 local closed = false
 local movementConnection
-local characterConnection
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AutoMovementUI"
@@ -16,10 +18,11 @@ screenGui.ResetOnSpawn = false
 screenGui.Parent = player:WaitForChild("PlayerGui")
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(250, 145)
-frame.Position = UDim2.new(0.5, -125, 0.5, -72)
+frame.Size = UDim2.fromOffset(250, 155)
+frame.Position = UDim2.new(0.5, -125, 0.5, -77)
 frame.BackgroundColor3 = Color3.fromRGB(28, 28, 35)
 frame.BorderSizePixel = 0
+frame.Active = true
 frame.Parent = screenGui
 
 local corner = Instance.new("UICorner")
@@ -27,7 +30,7 @@ corner.CornerRadius = UDim.new(0, 10)
 corner.Parent = frame
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -40, 0, 35)
+title.Size = UDim2.new(1, -45, 0, 35)
 title.Position = UDim2.fromOffset(10, 5)
 title.BackgroundTransparency = 1
 title.Text = "Auto Movement"
@@ -79,7 +82,7 @@ local stopButton = createButton(
 
 local status = Instance.new("TextLabel")
 status.Size = UDim2.new(1, -20, 0, 20)
-status.Position = UDim2.fromOffset(10, 120)
+status.Position = UDim2.fromOffset(10, 124)
 status.BackgroundTransparency = 1
 status.Text = "Status: Idle"
 status.TextColor3 = Color3.fromRGB(180, 180, 190)
@@ -87,7 +90,7 @@ status.TextSize = 11
 status.Font = Enum.Font.Gotham
 status.Parent = frame
 
-local function stopMovement()
+local function stopMovement(message)
 	running = false
 
 	if movementConnection then
@@ -102,7 +105,7 @@ local function stopMovement()
 		humanoid:Move(Vector3.zero, false)
 	end
 
-	status.Text = "Status: Stopped"
+	status.Text = "Status: " .. (message or "Stopped")
 end
 
 local function startMovement()
@@ -144,13 +147,9 @@ local function startMovement()
 		local humanoid = character:WaitForChild("Humanoid")
 		local rootPart = character:WaitForChild("HumanoidRootPart")
 
-		if not running or closed then
-			return
-		end
-
 		status.Text = "Status: Moving..."
 
-		movementConnection = RunService.Heartbeat:Connect(function()
+		movementConnection = runService.Heartbeat:Connect(function()
 			if not running or closed then
 				return
 			end
@@ -161,19 +160,14 @@ local function startMovement()
 			end
 
 			local difference = targetPosition - rootPart.Position
-			local horizontalDifference = Vector3.new(
-				difference.X,
-				0,
-				difference.Z
-			)
+			local horizontal = Vector3.new(difference.X, 0, difference.Z)
 
-			if horizontalDifference.Magnitude <= 4 then
-				stopMovement()
-				status.Text = "Status: Destination reached"
+			if horizontal.Magnitude <= 4 then
+				stopMovement("Destination reached")
 				return
 			end
 
-			local direction = horizontalDifference.Unit
+			local direction = horizontal.Unit
 
 			humanoid:Move(direction, false)
 		end)
@@ -181,39 +175,48 @@ local function startMovement()
 end
 
 playButton.MouseButton1Click:Connect(startMovement)
-
-stopButton.MouseButton1Click:Connect(stopMovement)
+stopButton.MouseButton1Click:Connect(function()
+	stopMovement()
+end)
 
 closeButton.MouseButton1Click:Connect(function()
-	if closed then
-		return
-	end
-
 	closed = true
 	stopMovement()
-
-	if characterConnection then
-		characterConnection:Disconnect()
-	end
 
 	screenGui:Destroy()
 	script:Destroy()
 end)
 
 local dragging = false
+local dragInput
 local dragStart
 local startPosition
 
 title.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+
 		dragging = true
 		dragStart = input.Position
 		startPosition = frame.Position
+
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
 	end
 end)
 
-game:GetService("UserInputService").InputChanged:Connect(function(input)
-	if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+title.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+userInputService.InputChanged:Connect(function(input)
+	if dragging and input == dragInput then
 		local delta = input.Position - dragStart
 
 		frame.Position = UDim2.new(
@@ -222,11 +225,5 @@ game:GetService("UserInputService").InputChanged:Connect(function(input)
 			startPosition.Y.Scale,
 			startPosition.Y.Offset + delta.Y
 		)
-	end
-end)
-
-game:GetService("UserInputService").InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		dragging = false
 	end
 end)

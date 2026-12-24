@@ -21,8 +21,15 @@ local RARE_TIERS = {
 	["Zenid"] = true,
 }
 
+-- Edit these to match your actual route to the destination
+local DESTINATION_CHECKPOINTS = {
+	{ axis = "Z", dir = -1, duration = 1.0 },
+	{ axis = "X", dir = 1, duration = 1.0 },
+}
+
 local MINE_RANGE = 12
 local MINE_TIMEOUT = 15
+local AUTO_RESTART_ON_RESET = true
 
 -- Remove stale GUI on re-execute
 local existing = playerGui:FindFirstChild("AutoMovementUI")
@@ -63,7 +70,10 @@ local closeButton = makeButton("Close", 124, Color3.fromRGB(70, 74, 84))
 local isRunning = false
 local isPaused = false
 local isMiningRare = false
+local hasReachedDestination = false
+local isRestartingFromReset = false
 local isMouseHeld = false
+local runGeneration = 0
 local heldKeys = {}
 local rareQueue = {}
 local seenOres = {}
@@ -165,6 +175,19 @@ local function ensureEquippedTool()
 	return nil
 end
 
+local function pulseSingleClick()
+	local tool = ensureEquippedTool()
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+	end
+
+	if type(mouse1click) == "function" then
+		pcall(mouse1click)
+	end
+end
+
 local function triggerFastLocalMine()
 	local tool = ensureEquippedTool()
 	if tool then
@@ -184,8 +207,8 @@ local function triggerFastLocalMine()
 	end
 end
 
-local function waitWhilePausedOrMining()
-	while isRunning and (isPaused or isMiningRare) do
+local function waitWhilePausedOrMining(gen)
+	while isRunning and gen == runGeneration and (isPaused or isMiningRare) do
 		releaseAllKeys()
 		task.wait(0.05)
 	end
@@ -243,7 +266,7 @@ local function keyForWorldDirection(dirVec)
 	end
 end
 
-local function mineRareOreUntilGone(ore)
+local function mineRareOreUntilGone(ore, gen)
 	if not ore or not ore.Parent then return end
 	isMiningRare = true
 	releaseAllKeys()
@@ -252,7 +275,7 @@ local function mineRareOreUntilGone(ore)
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local startTime = os.clock()
 
-	while isRunning and ore and ore.Parent do
+	while isRunning and gen == runGeneration and ore and ore.Parent do
 		if isPaused then
 			stopMovementAndInputs()
 			task.wait(0.05)
@@ -299,7 +322,7 @@ local function axisToKey(axis, dir)
 	end
 end
 
-local function pulseAxis(axis, dir, duration)
+local function pulseAxis(axis, dir, duration, allowRareInterrupt, gen)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return end
@@ -307,10 +330,10 @@ local function pulseAxis(axis, dir, duration)
 	local key = axisToKey(axis, dir)
 	local elapsed = 0
 
-	while isRunning and elapsed < duration do
-		if isMiningRare or isPaused then
+	while isRunning and gen == runGeneration and elapsed < duration do
+		if isPaused or (allowRareInterrupt and isMiningRare) then
 			releaseAllKeys()
-			waitWhilePausedOrMining()
+			waitWhilePausedOrMining(gen)
 			continue
 		end
 
@@ -323,42 +346,107 @@ local function pulseAxis(axis, dir, duration)
 	setKeyHold(key, false)
 end
 
-local function drainRareQueue()
-	while isRunning and #rareQueue > 0 do
-		while isRunning and isPaused do
+local function drainRareQueue(gen)
+	while isRunning and gen == runGeneration and #rareQueue > 0 do
+		while isRunning and gen == runGeneration and isPaused do
 			releaseAllKeys()
 			task.wait(0.05)
 		end
-		if not isRunning then break end
+		if not isRunning or gen ~= runGeneration then break end
 
 		local ore = table.remove(rareQueue, 1)
 		if ore and ore.Parent then
 			setCameraYaw(90)
-			mineRareOreUntilGone(ore)
+			mineRareOreUntilGone(ore, gen)
 		end
 	end
 end
 
-local function runMovementLoop()
-	local checkpoints = {
-		{ axis = "Z", dir = -1, duration = 1.0 },
-		{ axis = "X", dir = 1, duration = 1.0 },
-	}
+local function walkDestinationCheckpoints(gen)
+	for _, cp in ipairs(DESTINATION_CHECKPOINTS) do
+		if not isRunning or gen ~= runGeneration then return false end
+		while isRunning and gen == runGeneration and isPaused do
+			releaseAllKeys()
+			task.wait(0.05)
+		end
+		if not isRunning or gen ~= runGeneration then return false end
+		-- Do not let rare ores interrupt the initial walk to destination
+		pulseAxis(cp.axis, cp.dir, cp.duration, false, gen)
+	end
+	return isRunning and gen == runGeneration
+end
 
-	while isRunning do
-		drainRareQueue()
-		waitWhilePausedOrMining()
+local function startSession(gen)
+	isRunning = true
+	isPaused = false
+	isMiningRare = false
+	hasReachedDestination = false
+	pauseButton.Text = "Pause"
+	enterFirstPerson()
 
-		for _, cp in ipairs(checkpoints) do
-			if not isRunning then break end
-			drainRareQueue()
-			waitWhilePausedOrMining()
-			pulseAxis(cp.axis, cp.dir, cp.duration)
+	if not hasReachedDestination then
+		local completed = walkDestinationCheckpoints(gen)
+		if not completed then
+			releaseAllKeys()
+			return
+		end
+		hasReachedDestination = true
+	end
+
+	while isRunning and gen == runGeneration do
+		drainRareQueue(gen)
+		waitWhilePausedOrMining(gen)
+
+		for _, cp in ipairs(DESTINATION_CHECKPOINTS) do
+			if not isRunning or gen ~= runGeneration then break end
+			drainRareQueue(gen)
+			waitWhilePausedOrMining(gen)
+			pulseAxis(cp.axis, cp.dir, cp.duration, true, gen)
+			if isRunning and gen == runGeneration and not isPaused and not isMiningRare then
+				pulseSingleClick()
+			end
 		end
 		task.wait(0.1)
 	end
 
 	releaseAllKeys()
+end
+
+local function scheduleAutoRestart()
+	if not AUTO_RESTART_ON_RESET or isRestartingFromReset then return end
+	isRestartingFromReset = true
+
+	task.spawn(function()
+		local gen = runGeneration
+		local char = player.Character
+		if not char then
+			char = player.CharacterAdded:Wait()
+		else
+			-- Wait briefly for respawn if the current character is dying/resetting
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health <= 0 then
+				char = player.CharacterAdded:Wait()
+			else
+				local deadline = os.clock() + 5
+				while os.clock() < deadline and player.Character == char do
+					task.wait(0.1)
+				end
+				if player.Character ~= char then
+					char = player.Character
+				end
+			end
+		end
+
+		if char then
+			char:WaitForChild("HumanoidRootPart", 10)
+		end
+		task.wait(0.5)
+
+		isRestartingFromReset = false
+		if gen == runGeneration and screenGui.Parent then
+			startSession(gen)
+		end
+	end)
 end
 
 startButton.MouseButton1Click:Connect(function()
@@ -367,12 +455,11 @@ startButton.MouseButton1Click:Connect(function()
 		pauseButton.Text = "Pause"
 		return
 	end
-	isRunning = true
-	isPaused = false
-	isMiningRare = false
-	pauseButton.Text = "Pause"
-	enterFirstPerson()
-	task.spawn(runMovementLoop)
+	runGeneration += 1
+	local gen = runGeneration
+	task.spawn(function()
+		startSession(gen)
+	end)
 end)
 
 pauseButton.MouseButton1Click:Connect(function()
@@ -385,27 +472,36 @@ pauseButton.MouseButton1Click:Connect(function()
 end)
 
 stopButton.MouseButton1Click:Connect(function()
+	runGeneration += 1
 	isRunning = false
 	isPaused = false
 	isMiningRare = false
+	hasReachedDestination = false
+	isRestartingFromReset = false
 	pauseButton.Text = "Pause"
 	restoreCameraAndInput()
 end)
 
 closeButton.MouseButton1Click:Connect(function()
+	runGeneration += 1
 	isRunning = false
 	isPaused = false
 	isMiningRare = false
+	hasReachedDestination = false
+	isRestartingFromReset = false
 	restoreCameraAndInput()
 	screenGui:Destroy()
 end)
 
 SoundService.DescendantAdded:Connect(function(sound)
 	if sound:IsA("Sound") and (sound.Name == "ResetSound" or sound.Name == "CakeCoreSpecialReset") then
+		runGeneration += 1
 		isRunning = false
 		isPaused = false
 		isMiningRare = false
+		hasReachedDestination = false
 		pauseButton.Text = "Pause"
 		restoreCameraAndInput()
+		scheduleAutoRestart()
 	end
 end)
